@@ -8,7 +8,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let output = generate(width, height);
 
-    save_rgba(output.as_slice(), 256, 256, "out.png")?;
+    save_rgba(output.as_slice(), 256, 256, "output/out.png")?;
     Ok(())
 }
 
