@@ -3,37 +3,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let height = 256;
 
     let world = World{
+        dir_lights: vec![
+            Light{
+                dir: Vec3::new(-1.0, -1.0, -1.0).normalize(),
+                color: Vec3::all(1.0),
+            },
+        ],
+        point_lights: vec![],
         spheres: vec![
             Sphere{
                 pos: Vec3::new(0.0, 0.0, -4.0),
                 radius: 1.0,
+                color: Vec3::all(1.0)
             },
         ]
     };
 
     let output = generate(&world, width, height);
 
-    save_rgba(output.as_slice(), 256, 256, "output/out.png")?;
+    save_rgba(&output, 256, 256, "output/out.png")?;
     Ok(())
 }
 
-fn generate(world: &World, width: usize, height: usize) -> Vec<u8> {
+fn generate(world: &World, width: usize, height: usize) -> Vec<Vec3> {
     let aspect = width as f32 / height as f32;
     let first_dir = Vec3::new(-aspect * 0.5, -0.5, -1.0);
 
-    let mut buf: Vec<u8> = vec![0; width * height * 4];
+    let mut pixels: Vec<Vec3> = vec![Vec3::all(0.0); width * height];
     for y_pixel in 0..width {
         let percent = 100.0 * y_pixel as f32 / height as f32;
         println!("Tracing row {y_pixel}/{height} ({percent}%)");
 
-        let y = y_pixel as f32 / height as f32;
+        let y = (height - y_pixel) as f32 / height as f32;
         for x_pixel in 0..height {
             let x = x_pixel as f32 / height as f32;
 
             let dir = first_dir + Vec3::new(x, y, 0.0);
             let ray = Ray{
                 pos: Vec3::all(0.0),
-                dir: dir.normalize(),
+                dir: dir.normalize(), // does this need to be normalized?
             };
 
             let sphere_hits = world.spheres.iter().flat_map(|sphere| sphere.raycast(ray));
@@ -41,32 +49,58 @@ fn generate(world: &World, width: usize, height: usize) -> Vec<u8> {
             let nearest_hit = sphere_hits.min_by(|lhs, rhs| lhs.t.total_cmp(&rhs.t));
             match nearest_hit {
                 None => {
-                    buf[y_pixel * width * 4 + x_pixel * 4 + 0] = 0;
-                    buf[y_pixel * width * 4 + x_pixel * 4 + 1] = 0;
-                    buf[y_pixel * width * 4 + x_pixel * 4 + 2] = 0;
-                    buf[y_pixel * width * 4 + x_pixel * 4 + 3] = 255;
+                    pixels[y_pixel * width + x_pixel] = Vec3::all(0.0);
                 },
                 Some(hit) => {
-                    buf[y_pixel * width * 4 + x_pixel * 4 + 0] = (hit.pos.x * 255.0) as u8;
-                    buf[y_pixel * width * 4 + x_pixel * 4 + 1] = (hit.pos.y * 255.0) as u8;
-                    buf[y_pixel * width * 4 + x_pixel * 4 + 2] = (hit.pos.z * 255.0) as u8;
-                    buf[y_pixel * width * 4 + x_pixel * 4 + 3] = 255;
+
+                    let ambient_light = Vec3::all(0.1);
+
+                    let dir_light = world.dir_lights.iter()
+                        .map(|light| diffuse(&hit, &light))
+                        .fold(Vec3::all(0.0), |lhs, rhs| lhs + rhs);
+
+                    let point_light = world.point_lights.iter()
+                        .map(|point_light| Light{dir: point_light.dir, color: point_light.color / point_light.pos.length()})
+                        .map(|light| diffuse(&hit, &light))
+                        .fold(Vec3::all(0.0), |lhs, rhs| lhs + rhs);
+
+                    let light = ambient_light + dir_light + point_light;
+
+                    pixels[y_pixel * width + x_pixel] = light;
                 }
             }
         }
     }
+    println!("Tracing complete (100%)");
 
-    buf
+    pixels
+}
+
+fn diffuse(hit: &RayHit, light: &Light) -> Vec3 {
+    hit.color * light.color * Vec3::dot(hit.normal, -light.dir).clamp(0.0, 1.0)
 }
 
 struct World {
-    spheres: Vec<Sphere>
+    dir_lights: Vec<Light>,
+    point_lights: Vec<PointLight>,
+    spheres: Vec<Sphere>,
 }
 
-#[derive(Clone, Copy)]
+struct Light {
+    dir: Vec3,
+    color: Vec3,
+}
+
+struct PointLight {
+    pos: Vec3,
+    dir: Vec3,
+    color: Vec3,
+}
+
 struct Sphere {
     pos: Vec3,
     radius: f32,
+    color: Vec3,
 }
 
 impl Sphere {
@@ -99,18 +133,22 @@ impl Sphere {
         }
 
         let t = (-b - disc.sqrt()) / (2.0 * a);
+        if t < 0.0 {
+            return None;
+        }
+
         let pos = ray.pos + ray.dir * t;
         let normal = (pos - self.pos) / self.radius;
 
-        Some(RayHit{ t, pos, normal })
+        Some(RayHit{ t, pos, normal, color: self.color })
     }
 }
 
-#[derive(Clone, Copy)]
 struct RayHit {
     t: f32,
     pos: Vec3,
     normal: Vec3,
+    color: Vec3,
 }
 
 #[derive(Clone, Copy)]
@@ -119,7 +157,7 @@ struct Ray {
     dir: Vec3,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Vec3 {
     x: f32,
     y: f32,
@@ -130,7 +168,9 @@ impl Vec3 {
     fn new(x: f32, y: f32, z: f32) -> Self { Self{x, y, z} }
     fn all(value: f32) -> Self { Self{x: value, y: value, z: value} }
 
-    fn normalize(self) -> Vec3 { self / Vec3::dot(self, self).sqrt() }
+    fn length(self) -> f32 { Vec3::dot(self, self).sqrt() }
+
+    fn normalize(self) -> Vec3 { self / self.length() }
 
     fn dot(lhs: Vec3, rhs: Vec3) -> f32 { lhs.x * rhs.x + lhs.y * rhs.y + lhs.z * rhs.z }
 
@@ -166,6 +206,18 @@ impl std::ops::Sub for Vec3 {
     }
 }
 
+impl std::ops::Mul for Vec3 {
+    type Output = Self;
+
+    fn mul(self, other: Self) -> Self::Output {
+        Self {
+            x: self.x * other.x,
+            y: self.y * other.y,
+            z: self.z * other.z,
+        }
+    }
+}
+
 impl std::ops::Mul<f32> for Vec3 {
     type Output = Self;
 
@@ -174,6 +226,18 @@ impl std::ops::Mul<f32> for Vec3 {
             x: self.x * other,
             y: self.y * other,
             z: self.z * other,
+        }
+    }
+}
+
+impl std::ops::Div for Vec3 {
+    type Output = Self;
+
+    fn div(self, other: Self) -> Self::Output {
+        Self {
+            x: self.x / other.x,
+            y: self.y / other.y,
+            z: self.z / other.z,
         }
     }
 }
@@ -190,8 +254,20 @@ impl std::ops::Div<f32> for Vec3 {
     }
 }
 
-fn save_rgba(pixels: &[u8], width: u32, height: u32, path: &str) -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(pixels.len(), (width * height * 4) as usize);
+impl std::ops::Neg for Vec3 {
+    type Output = Self;
+
+    fn neg(self) -> Self::Output {
+        Self {
+            x: -self.x,
+            y: -self.y,
+            z: -self.z,
+        }
+    }
+}
+
+fn save_rgba(colors: &[Vec3], width: u32, height: u32, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(colors.len(), (width * height) as usize);
 
     let mut encoder = png::Encoder::new(
         std::io::BufWriter::new(
@@ -202,8 +278,17 @@ fn save_rgba(pixels: &[u8], width: u32, height: u32, path: &str) -> Result<(), B
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
 
+    let pixels: Vec<u8> = colors.iter()
+        .flat_map(|c| [
+            ((c.x.clamp(0.0, 1.0) * 255.999) as u8),
+            ((c.y.clamp(0.0, 1.0) * 255.999) as u8),
+            ((c.z.clamp(0.0, 1.0) * 255.999) as u8),
+            255,
+        ])
+        .collect();
+
     let mut png_writer = encoder.write_header()?;
-    png_writer.write_image_data(pixels)?;
+    png_writer.write_image_data(&pixels)?;
 
     Ok(())
 }
