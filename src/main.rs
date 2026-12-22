@@ -1,89 +1,117 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let width = 256;
-    let height = 256;
+    let width = 1920 / 2;
+    let height = 1080 / 2;
+    let max_depth = 12;
 
     let world = World{
         dir_lights: vec![
-            Light{
-                dir: Vec3::new(-1.0, -1.0, -1.0).normalize(),
-                color: Vec3::all(1.0),
-            },
+            // Light{
+            //     dir: Vec3::new(-1.0, -1.0, -1.0).normalize(),
+            //     color: Vec3::all(1.0),
+            // },
         ],
-        point_lights: vec![],
+        point_lights: vec![
+            // PointLight{
+            //     pos: Vec3::new(-2.0, 0.0, -2.0),
+            //     color: Vec3::new(1.0, 0.0, 0.0) * 3.0,
+            // },
+            // PointLight{
+            //     pos: Vec3::new(2.0, 0.0, -2.0),
+            //     color: Vec3::new(0.0, 0.0, 1.0) * 3.0,
+            // },
+        ],
         spheres: vec![
             Sphere{
-                pos: Vec3::new(0.0, 0.0, -4.0),
-                radius: 1.0,
-                color: Vec3::all(1.0)
+                pos: Vec3::new(-1.0, 0.0, -4.0),
+                radius: 0.9,
+                color: Vec3::new(0.9, 0.4, 0.4)
+            },
+            Sphere{
+                pos: Vec3::new(1.0, 0.0, -4.0),
+                radius: 0.9,
+                color: Vec3::new(0.4, 0.4, 0.9)
+            },
+            Sphere{
+                pos: Vec3::new(0.0, -100.0, -4.0),
+                radius: 99.0,
+                color: Vec3::new(0.9, 0.9, 0.9)
             },
         ]
     };
 
-    let output = generate(&world, width, height);
+    let output = generate(&world, max_depth, width, height);
 
-    save_rgba(&output, 256, 256, "output/out.png")?;
-    Ok(())
+    save_rgba(&output, width, height, "output/out.png")
 }
 
-fn generate(world: &World, width: usize, height: usize) -> Vec<Vec3> {
+fn generate(world: &World, max_depth: u32, width: usize, height: usize) -> Vec<Vec3> {
     let aspect = width as f32 / height as f32;
     let first_dir = Vec3::new(-aspect * 0.5, -0.5, -1.0);
 
     let mut pixels: Vec<Vec3> = vec![Vec3::all(0.0); width * height];
-    for y_pixel in 0..width {
+    for y_pixel in 0..height {
         let percent = 100.0 * y_pixel as f32 / height as f32;
         println!("Tracing row {y_pixel}/{height} ({percent}%)");
 
         let y = (height - y_pixel) as f32 / height as f32;
-        for x_pixel in 0..height {
+        for x_pixel in 0..width {
             let x = x_pixel as f32 / height as f32;
-
-            let dir = first_dir + Vec3::new(x, y, 0.0);
-            let ray = Ray{
+            pixels[y_pixel * width + x_pixel] = world.lightcast(Ray{
                 pos: Vec3::all(0.0),
-                dir: dir.normalize(), // does this need to be normalized?
-            };
-
-            let sphere_hits = world.spheres.iter().flat_map(|sphere| sphere.raycast(ray));
-
-            let nearest_hit = sphere_hits.min_by(|lhs, rhs| lhs.t.total_cmp(&rhs.t));
-            match nearest_hit {
-                None => {
-                    pixels[y_pixel * width + x_pixel] = Vec3::all(0.0);
-                },
-                Some(hit) => {
-
-                    let ambient_light = Vec3::all(0.1);
-
-                    let dir_light = world.dir_lights.iter()
-                        .map(|light| diffuse(&hit, &light))
-                        .fold(Vec3::all(0.0), |lhs, rhs| lhs + rhs);
-
-                    let point_light = world.point_lights.iter()
-                        .map(|point_light| Light{dir: point_light.dir, color: point_light.color / point_light.pos.length()})
-                        .map(|light| diffuse(&hit, &light))
-                        .fold(Vec3::all(0.0), |lhs, rhs| lhs + rhs);
-
-                    let light = ambient_light + dir_light + point_light;
-
-                    pixels[y_pixel * width + x_pixel] = light;
-                }
-            }
+                dir: (first_dir + Vec3::new(x, y, 0.0)).normalize(), // does this need to be normalized?
+            }, max_depth);
         }
     }
     println!("Tracing complete (100%)");
-
     pixels
-}
-
-fn diffuse(hit: &RayHit, light: &Light) -> Vec3 {
-    hit.color * light.color * Vec3::dot(hit.normal, -light.dir).clamp(0.0, 1.0)
 }
 
 struct World {
     dir_lights: Vec<Light>,
     point_lights: Vec<PointLight>,
     spheres: Vec<Sphere>,
+}
+
+impl World {
+    fn raycast(&self, ray: Ray) -> Option<RayHit> {
+        self.spheres.iter()
+            .flat_map(|sphere| sphere.raycast(ray))
+            .min_by(|lhs, rhs| lhs.t.total_cmp(&rhs.t))
+    }
+
+    fn lightcast(&self, ray: Ray, max_depth: u32) -> Vec3 {
+        if max_depth == 0 {
+            return Vec3::all(0.0);
+        }
+
+        match self.raycast(ray) {
+            None => Vec3::all(1.0),
+            Some(hit) => {
+                // let ambient_light = Vec3::all(0.03);
+                //
+                // let dir_lights = self.dir_lights.iter()
+                //     .map(|light| hit.color * light.color * diffuse(hit.normal, -light.dir));
+                //
+                // let point_lights = self.point_lights.iter()
+                //     .map(|light| {
+                //         let diff = light.pos - hit.pos;
+                //         let dist2 = Vec3::dot(diff, diff);
+                //         let dist = dist2.sqrt();
+                //         hit.color * light.color * diffuse(hit.normal, diff / dist) / dist2
+                //     });
+                //
+                // dir_lights
+                //     .chain(point_lights)
+                //     .fold(ambient_light, |lhs, rhs| lhs + rhs)
+
+                hit.color * self.lightcast(Ray{pos: hit.pos, dir: ray.dir.reflect(hit.normal)}, max_depth - 1)
+            }
+        }
+    }
+}
+
+fn diffuse(surface_normal: Vec3, light_dir: Vec3) -> f32 {
+    Vec3::dot(surface_normal, light_dir).clamp(0.0, 1.0)
 }
 
 struct Light {
@@ -93,7 +121,6 @@ struct Light {
 
 struct PointLight {
     pos: Vec3,
-    dir: Vec3,
     color: Vec3,
 }
 
@@ -180,6 +207,10 @@ impl Vec3 {
             lhs.z * rhs.x - lhs.x * rhs.z,
             lhs.x * rhs.y - lhs.y * rhs.x)
     }
+
+    fn reflect(self, normal: Vec3) -> Self {
+        self - normal * Vec3::dot(self, normal) * 2.0
+    }
 }
 
 impl std::ops::Add for Vec3 {
@@ -191,6 +222,14 @@ impl std::ops::Add for Vec3 {
             y: self.y + other.y,
             z: self.z + other.z,
         }
+    }
+}
+
+impl std::ops::AddAssign for Vec3 {
+    fn add_assign(&mut self, other: Self) {
+        self.x += other.x;
+        self.y += other.y;
+        self.z += other.z;
     }
 }
 
@@ -206,6 +245,14 @@ impl std::ops::Sub for Vec3 {
     }
 }
 
+impl std::ops::SubAssign for Vec3 {
+    fn sub_assign(&mut self, other: Self) {
+        self.x -= other.x;
+        self.y -= other.y;
+        self.z -= other.z;
+    }
+}
+
 impl std::ops::Mul for Vec3 {
     type Output = Self;
 
@@ -215,6 +262,14 @@ impl std::ops::Mul for Vec3 {
             y: self.y * other.y,
             z: self.z * other.z,
         }
+    }
+}
+
+impl std::ops::MulAssign for Vec3 {
+    fn mul_assign(&mut self, other: Self) {
+        self.x *= other.x;
+        self.y *= other.y;
+        self.z *= other.z;
     }
 }
 
@@ -230,6 +285,14 @@ impl std::ops::Mul<f32> for Vec3 {
     }
 }
 
+impl std::ops::MulAssign<f32> for Vec3 {
+    fn mul_assign(&mut self, other: f32) {
+        self.x *= other;
+        self.y *= other;
+        self.z *= other;
+    }
+}
+
 impl std::ops::Div for Vec3 {
     type Output = Self;
 
@@ -239,6 +302,14 @@ impl std::ops::Div for Vec3 {
             y: self.y / other.y,
             z: self.z / other.z,
         }
+    }
+}
+
+impl std::ops::DivAssign for Vec3 {
+    fn div_assign(&mut self, other: Self) {
+        self.x /= other.x;
+        self.y /= other.y;
+        self.z /= other.z;
     }
 }
 
@@ -254,6 +325,14 @@ impl std::ops::Div<f32> for Vec3 {
     }
 }
 
+impl std::ops::DivAssign<f32> for Vec3 {
+    fn div_assign(&mut self, other: f32) {
+        self.x /= other;
+        self.y /= other;
+        self.z /= other;
+    }
+}
+
 impl std::ops::Neg for Vec3 {
     type Output = Self;
 
@@ -266,14 +345,14 @@ impl std::ops::Neg for Vec3 {
     }
 }
 
-fn save_rgba(colors: &[Vec3], width: u32, height: u32, path: &str) -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(colors.len(), (width * height) as usize);
+fn save_rgba(colors: &[Vec3], width: usize, height: usize, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(colors.len(), width * height);
 
     let mut encoder = png::Encoder::new(
         std::io::BufWriter::new(
             std::fs::File::create(path)?),
-        width,
-        height);
+        width as u32,
+        height as u32);
 
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
