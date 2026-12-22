@@ -5,20 +5,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let world = World{
         dir_lights: vec![
-            // Light{
-            //     dir: Vec3::new(-1.0, -1.0, -1.0).normalize(),
-            //     color: Vec3::all(1.0),
-            // },
+            Light{
+                dir: Vec3::new(-1.0, -1.0, -1.0).normalize(),
+                color: Vec3::all(1.0),
+            },
         ],
         point_lights: vec![
-            // PointLight{
-            //     pos: Vec3::new(-2.0, 0.0, -2.0),
-            //     color: Vec3::new(1.0, 0.0, 0.0) * 3.0,
-            // },
-            // PointLight{
-            //     pos: Vec3::new(2.0, 0.0, -2.0),
-            //     color: Vec3::new(0.0, 0.0, 1.0) * 3.0,
-            // },
+            PointLight{
+                pos: Vec3::new(-2.0, 0.0, -2.0),
+                color: Vec3::new(1.0, 0.0, 0.0) * 3.0,
+            },
+            PointLight{
+                pos: Vec3::new(2.0, 0.0, -2.0),
+                color: Vec3::new(0.0, 0.0, 1.0) * 3.0,
+            },
         ],
         spheres: vec![
             Sphere{
@@ -85,26 +85,26 @@ impl World {
         }
 
         match self.raycast(ray) {
-            None => Vec3::all(1.0),
+            None => Vec3::all(0.0),
             Some(hit) => {
-                // let ambient_light = Vec3::all(0.03);
-                //
-                // let dir_lights = self.dir_lights.iter()
-                //     .map(|light| hit.color * light.color * diffuse(hit.normal, -light.dir));
-                //
-                // let point_lights = self.point_lights.iter()
-                //     .map(|light| {
-                //         let diff = light.pos - hit.pos;
-                //         let dist2 = Vec3::dot(diff, diff);
-                //         let dist = dist2.sqrt();
-                //         hit.color * light.color * diffuse(hit.normal, diff / dist) / dist2
-                //     });
-                //
-                // dir_lights
-                //     .chain(point_lights)
-                //     .fold(ambient_light, |lhs, rhs| lhs + rhs)
+                let dir_lights = self.dir_lights.iter()
+                    .map(|light| hit.color * light.color * diffuse(hit.normal, -light.dir));
 
-                hit.color * self.lightcast(Ray{pos: hit.pos, dir: ray.dir.reflect(hit.normal)}, max_depth - 1)
+                let point_lights = self.point_lights.iter()
+                    .map(|light| {
+                        let diff = light.pos - hit.pos;
+                        let dist2 = Vec3::dot(diff, diff);
+                        let dist = dist2.sqrt();
+                        hit.color * light.color * diffuse(hit.normal, diff / dist) / dist2
+                    });
+
+                let direct_light = dir_lights
+                    .chain(point_lights)
+                    .fold(Vec3::all(0.0), |lhs, rhs| lhs + rhs);
+
+                let bounce_light = hit.color * self.lightcast(Ray{pos: hit.pos, dir: ray.dir.reflect(hit.normal)}, max_depth - 1);
+
+                Vec3::lerp(direct_light, bounce_light, 0.5)
             }
         }
     }
@@ -192,8 +192,8 @@ struct Vec3 {
 }
 
 impl Vec3 {
-    fn new(x: f32, y: f32, z: f32) -> Self { Self{x, y, z} }
-    fn all(value: f32) -> Self { Self{x: value, y: value, z: value} }
+    fn new(x: f32, y: f32, z: f32) -> Vec3 { Vec3{x, y, z} }
+    fn all(value: f32) -> Vec3 { Vec3{x: value, y: value, z: value} }
 
     fn length(self) -> f32 { Vec3::dot(self, self).sqrt() }
 
@@ -201,15 +201,19 @@ impl Vec3 {
 
     fn dot(lhs: Vec3, rhs: Vec3) -> f32 { lhs.x * rhs.x + lhs.y * rhs.y + lhs.z * rhs.z }
 
-    fn cross(lhs: Vec3, rhs: Vec3) -> Self {
+    fn cross(lhs: Vec3, rhs: Vec3) -> Vec3 {
         Vec3::new(
             lhs.y * rhs.z - lhs.z * rhs.y,
             lhs.z * rhs.x - lhs.x * rhs.z,
             lhs.x * rhs.y - lhs.y * rhs.x)
     }
 
-    fn reflect(self, normal: Vec3) -> Self {
+    fn reflect(self, normal: Vec3) -> Vec3 {
         self - normal * Vec3::dot(self, normal) * 2.0
+    }
+
+    fn lerp(lhs: Vec3, rhs: Vec3, t: f32) -> Vec3 {
+        return lhs - (rhs + lhs) * t
     }
 }
 
