@@ -21,6 +21,15 @@
                 ];
 
                 RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
+
+                LD_LIBRARY_PATH = with pkgs; lib.makeLibraryPath [
+                    wayland
+                    libx11
+                    libxrandr
+                    libxkbcommon
+                    libGL
+                    vulkan-loader
+                ];
             };
         });
     };

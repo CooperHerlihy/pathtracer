@@ -1,74 +1,115 @@
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+use rayon::prelude::*;
+
+fn main() {
     let width = 1920 / 2;
     let height = 1080 / 2;
-    let max_depth = 12;
+    let max_depth = 3;
+    let max_diffuse_samples = 8;
 
     let world = World{
-        dir_lights: vec![
-            Light{
-                dir: Vec3::new(-1.0, -1.0, -1.0).normalize(),
-                color: Vec3::all(1.0),
-            },
-        ],
-        point_lights: vec![
-            PointLight{
-                pos: Vec3::new(-2.0, 0.0, -2.0),
-                color: Vec3::new(1.0, 0.0, 0.0) * 3.0,
-            },
-            PointLight{
-                pos: Vec3::new(2.0, 0.0, -2.0),
-                color: Vec3::new(0.0, 0.0, 1.0) * 3.0,
-            },
-        ],
         spheres: vec![
-            Sphere{
-                pos: Vec3::new(-1.0, 0.0, -4.0),
-                radius: 0.9,
-                color: Vec3::new(0.9, 0.4, 0.4)
-            },
-            Sphere{
-                pos: Vec3::new(1.0, 0.0, -4.0),
-                radius: 0.9,
-                color: Vec3::new(0.4, 0.4, 0.9)
-            },
+            // sun
+            // Sphere{
+            //     pos: Vec3::new(10.0, 10.0, -10.0),
+            //     radius: 5.0,
+            //     material: Material{
+            //         emissive: Vec3::all(0.9),
+            //         color: Vec3::new(0.0, 0.0, 0.0),
+            //         roughness: 0.5,
+            //     },
+            // },
+            // ground
             Sphere{
                 pos: Vec3::new(0.0, -100.0, -4.0),
                 radius: 99.0,
-                color: Vec3::new(0.9, 0.9, 0.9)
+                material: Material{
+                    emissive: Vec3::all(0.0),
+                    color: Vec3::all(0.7),
+                    roughness: 0.5,
+                },
+            },
+            // left
+            Sphere{
+                pos: Vec3::new(-1.0, 0.0, -4.0),
+                radius: 0.9,
+                material: Material{
+                    emissive: Vec3::all(0.0),
+                    // emissive: Vec3::new(0.9, 0.4, 0.4),
+                    color: Vec3::new(0.9, 0.4, 0.4),
+                    // color: Vec3::all(1.0),
+                    roughness: 1.0,
+                },
+            },
+            // right
+            Sphere{
+                pos: Vec3::new(1.0, 0.0, -4.0),
+                radius: 0.9,
+                material: Material{
+                    emissive: Vec3::all(0.0),
+                    color: Vec3::new(0.4, 0.4, 0.9),
+                    // color: Vec3::all(1.0),
+                    roughness: 0.5,
+                },
             },
         ]
     };
 
-    let output = generate(&world, max_depth, width, height);
+    let output = render(&world, max_diffuse_samples, max_depth, width, height);
 
-    save_rgba(&output, width, height, "output/out.png")
+    std::thread::scope(|thread_scope| {
+        thread_scope.spawn(|| save_image(&output, width, height, "output/out.png").expect("Failed to write output to file"));
+
+        let pixels: Vec<u32> = output
+            .par_iter()
+            .map(|c| (((c.x * 255.999) as u8 as u32) << 16)
+                   | (((c.y * 255.999) as u8 as u32) << 8)
+                   |  ((c.z * 255.999) as u8 as u32))
+            .collect();
+
+        let mut window = minifb::Window::new(
+                "Path Tracer",
+                1920,
+                1080,
+                minifb::WindowOptions::default())
+            .expect("Failed to open window");
+
+        while window.is_open() && !window.is_key_down(minifb::Key::Q) {
+            window.update_with_buffer(&pixels, width, height).expect("Failed to update window");
+        }
+    });
 }
 
-fn generate(world: &World, max_depth: u32, width: usize, height: usize) -> Vec<Vec3> {
+fn render(world: &World, max_diffuse_samples: u32, max_depth: u32, width: usize, height: usize) -> Vec<Vec3> {
     let aspect = width as f32 / height as f32;
-    let first_dir = Vec3::new(-aspect * 0.5, -0.5, -1.0);
+    let first_ray = Vec3::new(-aspect * 0.5, -0.5, -1.0);
 
-    let mut pixels: Vec<Vec3> = vec![Vec3::all(0.0); width * height];
-    for y_pixel in 0..height {
-        let percent = 100.0 * y_pixel as f32 / height as f32;
-        println!("Tracing row {y_pixel}/{height} ({percent}%)");
+    let rows = std::sync::atomic::AtomicUsize::new(0);
+    (0..height)
+        .into_par_iter()
+        .rev()
+        .flat_map_iter(|y_pixel| {
+            let row = rows.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let percent = 100.0 * row as f32 / height as f32;
+            println!("Tracing row {row}/{height} ({percent}%)");
 
-        let y = (height - y_pixel) as f32 / height as f32;
-        for x_pixel in 0..width {
-            let x = x_pixel as f32 / height as f32;
-            pixels[y_pixel * width + x_pixel] = world.lightcast(Ray{
-                pos: Vec3::all(0.0),
-                dir: (first_dir + Vec3::new(x, y, 0.0)).normalize(), // does this need to be normalized?
-            }, max_depth);
-        }
-    }
-    println!("Tracing complete (100%)");
-    pixels
+            (0..width)
+                .map(move |x_pixel| {
+                    world.pathtrace(
+                        Ray{
+                            pos: Vec3::all(0.0),
+                            dir: first_ray + Vec3::new(
+                                x_pixel as f32 / height as f32,
+                                y_pixel as f32 / height as f32,
+                                0.0),
+                        },
+                        max_diffuse_samples,
+                        max_depth)
+                })
+        })
+        .collect()
 }
 
 struct World {
-    dir_lights: Vec<Light>,
-    point_lights: Vec<PointLight>,
     spheres: Vec<Sphere>,
 }
 
@@ -79,55 +120,44 @@ impl World {
             .min_by(|lhs, rhs| lhs.t.total_cmp(&rhs.t))
     }
 
-    fn lightcast(&self, ray: Ray, max_depth: u32) -> Vec3 {
+    fn pathtrace(&self, ray: Ray, max_diffuse_samples: u32, max_depth: u32) -> Vec3 {
         if max_depth == 0 {
             return Vec3::all(0.0);
         }
 
         match self.raycast(ray) {
-            None => Vec3::all(0.0),
+            // None => Vec3::new(0.4, 0.5, 0.7),
+            None => Vec3::all(1.0),
+            // None => Vec3::all(0.1),
+            // None => Vec3::all(0.0),
             Some(hit) => {
-                let dir_lights = self.dir_lights.iter()
-                    .map(|light| hit.color * light.color * diffuse(hit.normal, -light.dir));
+                let emission = hit.material.emissive;
 
-                let point_lights = self.point_lights.iter()
-                    .map(|light| {
-                        let diff = light.pos - hit.pos;
-                        let dist2 = Vec3::dot(diff, diff);
-                        let dist = dist2.sqrt();
-                        hit.color * light.color * diffuse(hit.normal, diff / dist) / dist2
-                    });
+                let reflection = hit.material.color * self.pathtrace(
+                    Ray{pos: hit.pos, dir: ray.dir.reflect(hit.normal)},
+                    max_diffuse_samples / 2,
+                    max_depth - 1);
 
-                let direct_light = dir_lights
-                    .chain(point_lights)
-                    .fold(Vec3::all(0.0), |lhs, rhs| lhs + rhs);
+                let seed = hit.pos.x.to_bits() ^ (hit.pos.y.to_bits().rotate_left(11)) ^ (hit.pos.z.to_bits().rotate_left(22));
+                let diffuse = hit.material.color * (0..max_diffuse_samples)
+                    .map(|i| self.pathtrace(
+                        Ray{pos: hit.pos, dir: random_hemi(seed.wrapping_mul(123456789u32.wrapping_pow(i)), hit.normal)},
+                        max_diffuse_samples / 2,
+                        max_depth - 1))
+                    .fold(Vec3::all(0.0), |lhs, rhs| lhs + rhs)
+                    / max_diffuse_samples as f32;
 
-                let bounce_light = hit.color * self.lightcast(Ray{pos: hit.pos, dir: ray.dir.reflect(hit.normal)}, max_depth - 1);
-
-                Vec3::lerp(direct_light, bounce_light, 0.5)
+                // emission + Vec3::lerp(reflection, diffuse, hit.material.roughness)
+                emission + (reflection + diffuse) / 2.0
             }
         }
     }
 }
 
-fn diffuse(surface_normal: Vec3, light_dir: Vec3) -> f32 {
-    Vec3::dot(surface_normal, light_dir).clamp(0.0, 1.0)
-}
-
-struct Light {
-    dir: Vec3,
-    color: Vec3,
-}
-
-struct PointLight {
-    pos: Vec3,
-    color: Vec3,
-}
-
 struct Sphere {
     pos: Vec3,
     radius: f32,
-    color: Vec3,
+    material: Material,
 }
 
 impl Sphere {
@@ -167,7 +197,7 @@ impl Sphere {
         let pos = ray.pos + ray.dir * t;
         let normal = (pos - self.pos) / self.radius;
 
-        Some(RayHit{ t, pos, normal, color: self.color })
+        Some(RayHit{ t, pos, normal, material: self.material.clone() })
     }
 }
 
@@ -175,7 +205,14 @@ struct RayHit {
     t: f32,
     pos: Vec3,
     normal: Vec3,
+    material: Material,
+}
+
+#[derive(Clone)]
+struct Material {
+    emissive: Vec3,
     color: Vec3,
+    roughness: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -201,19 +238,19 @@ impl Vec3 {
 
     fn dot(lhs: Vec3, rhs: Vec3) -> f32 { lhs.x * rhs.x + lhs.y * rhs.y + lhs.z * rhs.z }
 
-    fn cross(lhs: Vec3, rhs: Vec3) -> Vec3 {
-        Vec3::new(
-            lhs.y * rhs.z - lhs.z * rhs.y,
-            lhs.z * rhs.x - lhs.x * rhs.z,
-            lhs.x * rhs.y - lhs.y * rhs.x)
-    }
+    // fn cross(lhs: Vec3, rhs: Vec3) -> Vec3 {
+    //     Vec3::new(
+    //         lhs.y * rhs.z - lhs.z * rhs.y,
+    //         lhs.z * rhs.x - lhs.x * rhs.z,
+    //         lhs.x * rhs.y - lhs.y * rhs.x)
+    // }
 
     fn reflect(self, normal: Vec3) -> Vec3 {
         self - normal * Vec3::dot(self, normal) * 2.0
     }
 
     fn lerp(lhs: Vec3, rhs: Vec3, t: f32) -> Vec3 {
-        return lhs - (rhs + lhs) * t
+        lhs + (rhs - lhs) * t
     }
 }
 
@@ -349,8 +386,41 @@ impl std::ops::Neg for Vec3 {
     }
 }
 
-fn save_rgba(colors: &[Vec3], width: usize, height: usize, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+// pcg
+fn random_u32(input: u32) -> u32 {
+    let state = input.wrapping_mul(747796405).wrapping_add(2891336453);
+    let word = ((state >> ((state >> 28).wrapping_add(4))) ^ state).wrapping_mul(277803737);
+    (word >> 22) ^ word
+}
+
+fn random_f32(input: u32) -> f32 {
+    random_u32(input) as f32 / u32::MAX as f32
+}
+
+fn random_vec(input: u32) -> Vec3 {
+    let t = 2.0 * std::f32::consts::PI * random_f32(input);
+    let z = 2.0 * random_f32(input.wrapping_add(744165167)) - 1.0;
+    let r = (1.0 - z * z).sqrt();
+    Vec3::new(r * t.cos(), r * t.sin(), z)
+}
+
+fn random_hemi(input: u32, dir: Vec3) -> Vec3 {
+    let v = random_vec(input);
+    if Vec3::dot(v, dir) >= 0.0 { v } else { -v }
+}
+
+fn save_image(colors: &[Vec3], width: usize, height: usize, path: &str) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(colors.len(), width * height);
+
+    let pixels: Vec<u8> = colors
+        .par_iter()
+        .flat_map(|c| [
+            ((c.x * 255.999) as u8),
+            ((c.y * 255.999) as u8),
+            ((c.z * 255.999) as u8),
+            255,
+        ])
+        .collect();
 
     let mut encoder = png::Encoder::new(
         std::io::BufWriter::new(
@@ -360,15 +430,6 @@ fn save_rgba(colors: &[Vec3], width: usize, height: usize, path: &str) -> Result
 
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
-
-    let pixels: Vec<u8> = colors.iter()
-        .flat_map(|c| [
-            ((c.x.clamp(0.0, 1.0) * 255.999) as u8),
-            ((c.y.clamp(0.0, 1.0) * 255.999) as u8),
-            ((c.z.clamp(0.0, 1.0) * 255.999) as u8),
-            255,
-        ])
-        .collect();
 
     let mut png_writer = encoder.write_header()?;
     png_writer.write_image_data(&pixels)?;
