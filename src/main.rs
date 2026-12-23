@@ -1,23 +1,24 @@
 use rayon::prelude::*;
 
 fn main() {
+    let max_depth = 8;
+    let diffuse_samples = 4;
+    let pixel_samples = 64;
     let width = 1920 / 2;
     let height = 1080 / 2;
-    let max_depth = 3;
-    let max_diffuse_samples = 8;
 
     let world = World{
         spheres: vec![
             // sun
-            // Sphere{
-            //     pos: Vec3::new(10.0, 10.0, -10.0),
-            //     radius: 5.0,
-            //     material: Material{
-            //         emissive: Vec3::all(0.9),
-            //         color: Vec3::new(0.0, 0.0, 0.0),
-            //         roughness: 0.5,
-            //     },
-            // },
+            Sphere{
+                pos: Vec3::new(0.0, 10000.0, 0.0),
+                radius: 9000.0,
+                material: Material{
+                    emissive: Vec3::all(10.0),
+                    color: Vec3::new(0.0, 0.0, 0.0),
+                    roughness: 0.5,
+                },
+            },
             // ground
             Sphere{
                 pos: Vec3::new(0.0, -100.0, -4.0),
@@ -25,7 +26,7 @@ fn main() {
                 material: Material{
                     emissive: Vec3::all(0.0),
                     color: Vec3::all(0.7),
-                    roughness: 0.5,
+                    roughness: 1.0,
                 },
             },
             // left
@@ -37,7 +38,7 @@ fn main() {
                     // emissive: Vec3::new(0.9, 0.4, 0.4),
                     color: Vec3::new(0.9, 0.4, 0.4),
                     // color: Vec3::all(1.0),
-                    roughness: 1.0,
+                    roughness: 0.0,
                 },
             },
             // right
@@ -48,13 +49,13 @@ fn main() {
                     emissive: Vec3::all(0.0),
                     color: Vec3::new(0.4, 0.4, 0.9),
                     // color: Vec3::all(1.0),
-                    roughness: 0.5,
+                    roughness: 0.0,
                 },
             },
         ]
     };
 
-    let output = render(&world, max_diffuse_samples, max_depth, width, height);
+    let output = render(&world, max_depth, diffuse_samples, pixel_samples, width, height);
 
     std::thread::scope(|thread_scope| {
         thread_scope.spawn(|| save_image(&output, width, height, "output/out.png").expect("Failed to write output to file"));
@@ -79,7 +80,14 @@ fn main() {
     });
 }
 
-fn render(world: &World, max_diffuse_samples: u32, max_depth: u32, width: usize, height: usize) -> Vec<Vec3> {
+fn render(
+    world: &World,
+    max_depth: u32,
+    diffuse_samples: u32,
+    pixel_samples: u32,
+    width: usize,
+    height: usize
+) -> Vec<Vec3> {
     let aspect = width as f32 / height as f32;
     let first_ray = Vec3::new(-aspect * 0.5, -0.5, -1.0);
 
@@ -94,16 +102,27 @@ fn render(world: &World, max_diffuse_samples: u32, max_depth: u32, width: usize,
 
             (0..width)
                 .map(move |x_pixel| {
-                    world.pathtrace(
-                        Ray{
+                    (0..pixel_samples)
+                    .map(|sample_idx| {
+                        let idx = pixel_samples as usize * width * y_pixel
+                                + pixel_samples as usize * x_pixel
+                                + sample_idx as usize;
+
+                        let offset_x = random_f32(idx as u32) - 0.5;
+                        let offset_y = random_f32((idx as u32).wrapping_mul(123456789)) - 0.5;
+
+                        let ray = Ray{
                             pos: Vec3::all(0.0),
                             dir: first_ray + Vec3::new(
-                                x_pixel as f32 / height as f32,
-                                y_pixel as f32 / height as f32,
+                                (x_pixel as f32 + offset_x) / height as f32,
+                                (y_pixel as f32 + offset_y) / height as f32,
                                 0.0),
-                        },
-                        max_diffuse_samples,
-                        max_depth)
+                        };
+
+                        world.pathtrace(ray, diffuse_samples, max_depth)
+                    })
+                    .fold(Vec3::all(0.0), |l, r| l + r)
+                    / pixel_samples as f32
                 })
         })
         .collect()
@@ -120,35 +139,46 @@ impl World {
             .min_by(|lhs, rhs| lhs.t.total_cmp(&rhs.t))
     }
 
-    fn pathtrace(&self, ray: Ray, max_diffuse_samples: u32, max_depth: u32) -> Vec3 {
+    fn pathtrace(&self, ray: Ray, diffuse_samples: u32, max_depth: u32) -> Vec3 {
         if max_depth == 0 {
             return Vec3::all(0.0);
         }
 
         match self.raycast(ray) {
             // None => Vec3::new(0.4, 0.5, 0.7),
-            None => Vec3::all(1.0),
+            // None => Vec3::all(1.0),
             // None => Vec3::all(0.1),
-            // None => Vec3::all(0.0),
+            None => Vec3::all(0.0),
             Some(hit) => {
-                let emission = hit.material.emissive;
+                let next_diffuse_samples = (diffuse_samples / 2).max(1);
+                let next_max_depth = max_depth - 1;
 
-                let reflection = hit.material.color * self.pathtrace(
+                let emission = hit.material.emissive * Vec3::dot(hit.normal, (ray.pos - hit.pos).normalize()).clamp(0.0, 1.0);
+
+                let reflection = if hit.material.roughness < 1.0 {
+                    hit.material.color * self.pathtrace(
                     Ray{pos: hit.pos, dir: ray.dir.reflect(hit.normal)},
-                    max_diffuse_samples / 2,
-                    max_depth - 1);
+                    next_diffuse_samples,
+                    next_max_depth)
+                } else {
+                    Vec3::all(0.0)
+                };
 
                 let seed = hit.pos.x.to_bits() ^ (hit.pos.y.to_bits().rotate_left(11)) ^ (hit.pos.z.to_bits().rotate_left(22));
-                let diffuse = hit.material.color * (0..max_diffuse_samples)
-                    .map(|i| self.pathtrace(
-                        Ray{pos: hit.pos, dir: random_hemi(seed.wrapping_mul(123456789u32.wrapping_pow(i)), hit.normal)},
-                        max_diffuse_samples / 2,
-                        max_depth - 1))
-                    .fold(Vec3::all(0.0), |lhs, rhs| lhs + rhs)
-                    / max_diffuse_samples as f32;
+                let diffuse = if hit.material.roughness > 0.0 {
+                    hit.material.color * (0..diffuse_samples)
+                        .map(|i| self.pathtrace(
+                            Ray{pos: hit.pos, dir: random_hemi(seed.wrapping_mul(123456789u32.wrapping_pow(i)), hit.normal)},
+                            next_diffuse_samples,
+                            next_max_depth))
+                        .fold(Vec3::all(0.0), |lhs, rhs| lhs + rhs)
+                        / diffuse_samples as f32
+                } else {
+                    Vec3::all(0.0)
+                };
 
-                // emission + Vec3::lerp(reflection, diffuse, hit.material.roughness)
-                emission + (reflection + diffuse) / 2.0
+                (emission + Vec3::lerp(reflection, diffuse, hit.material.roughness))
+                    * Vec3::dot(hit.normal, (ray.pos - hit.pos).normalize()).clamp(0.0, 1.0)
             }
         }
     }
