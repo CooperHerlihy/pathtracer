@@ -1,24 +1,26 @@
 use rayon::prelude::*;
 
 fn main() {
-    let max_depth = 8;
-    let diffuse_samples = 4;
-    let pixel_samples = 64;
+    let max_depth = 6;
+    let diffuse_samples = 1;
+    let pixel_samples = 500;
     let width = 1920 / 2;
     let height = 1080 / 2;
 
     let world = World{
         spheres: vec![
+
             // sun
             Sphere{
-                pos: Vec3::new(0.0, 10000.0, 0.0),
-                radius: 9000.0,
+                pos: Vec3::new(100000.0, 100000.0, 100000.0),
+                radius: 50000.0,
                 material: Material{
                     emissive: Vec3::all(10.0),
                     color: Vec3::new(0.0, 0.0, 0.0),
-                    roughness: 0.5,
+                    roughness: 0.0,
                 },
             },
+
             // ground
             Sphere{
                 pos: Vec3::new(0.0, -100.0, -4.0),
@@ -29,18 +31,18 @@ fn main() {
                     roughness: 1.0,
                 },
             },
+
             // left
             Sphere{
                 pos: Vec3::new(-1.0, 0.0, -4.0),
                 radius: 0.9,
                 material: Material{
                     emissive: Vec3::all(0.0),
-                    // emissive: Vec3::new(0.9, 0.4, 0.4),
                     color: Vec3::new(0.9, 0.4, 0.4),
-                    // color: Vec3::all(1.0),
                     roughness: 0.0,
                 },
             },
+
             // right
             Sphere{
                 pos: Vec3::new(1.0, 0.0, -4.0),
@@ -48,10 +50,10 @@ fn main() {
                 material: Material{
                     emissive: Vec3::all(0.0),
                     color: Vec3::new(0.4, 0.4, 0.9),
-                    // color: Vec3::all(1.0),
                     roughness: 0.0,
                 },
             },
+
         ]
     };
 
@@ -145,21 +147,19 @@ impl World {
         }
 
         match self.raycast(ray) {
-            // None => Vec3::new(0.4, 0.5, 0.7),
-            // None => Vec3::all(1.0),
-            // None => Vec3::all(0.1),
             None => Vec3::all(0.0),
             Some(hit) => {
                 let next_diffuse_samples = (diffuse_samples / 2).max(1);
                 let next_max_depth = max_depth - 1;
 
-                let emission = hit.material.emissive * Vec3::dot(hit.normal, (ray.pos - hit.pos).normalize()).clamp(0.0, 1.0);
+                let emission = hit.material.emissive;
 
                 let reflection = if hit.material.roughness < 1.0 {
+                    let dir = ray.dir.reflect(hit.normal);
                     hit.material.color * self.pathtrace(
-                    Ray{pos: hit.pos, dir: ray.dir.reflect(hit.normal)},
-                    next_diffuse_samples,
-                    next_max_depth)
+                        Ray{pos: hit.pos, dir},
+                        next_diffuse_samples,
+                        next_max_depth)
                 } else {
                     Vec3::all(0.0)
                 };
@@ -167,18 +167,20 @@ impl World {
                 let seed = hit.pos.x.to_bits() ^ (hit.pos.y.to_bits().rotate_left(11)) ^ (hit.pos.z.to_bits().rotate_left(22));
                 let diffuse = if hit.material.roughness > 0.0 {
                     hit.material.color * (0..diffuse_samples)
-                        .map(|i| self.pathtrace(
-                            Ray{pos: hit.pos, dir: random_hemi(seed.wrapping_mul(123456789u32.wrapping_pow(i)), hit.normal)},
-                            next_diffuse_samples,
-                            next_max_depth))
+                        .map(|i| {
+                            let dir = hit.normal + random_vec(seed.wrapping_mul(123456789u32.wrapping_pow(i)));
+                            self.pathtrace(
+                                Ray{pos: hit.pos, dir},
+                                next_diffuse_samples,
+                                next_max_depth)
+                            })
                         .fold(Vec3::all(0.0), |lhs, rhs| lhs + rhs)
                         / diffuse_samples as f32
                 } else {
                     Vec3::all(0.0)
                 };
 
-                (emission + Vec3::lerp(reflection, diffuse, hit.material.roughness))
-                    * Vec3::dot(hit.normal, (ray.pos - hit.pos).normalize()).clamp(0.0, 1.0)
+                emission + Vec3::lerp(reflection, diffuse, hit.material.roughness)
             }
         }
     }
@@ -219,9 +221,12 @@ impl Sphere {
             return None;
         }
 
-        let t = (-b - disc.sqrt()) / (2.0 * a);
-        if t < 0.0 {
-            return None;
+        let mut t = (-b - disc.sqrt()) / (2.0 * a);
+        if t < 0.001 {
+            t = (-b + disc.sqrt()) / (2.0 * a);
+            if t < 0.001 {
+                return None;
+            }
         }
 
         let pos = ray.pos + ray.dir * t;
