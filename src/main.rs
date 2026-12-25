@@ -2,8 +2,8 @@ use rayon::prelude::*;
 
 fn main() {
     let max_depth = 6;
-    let diffuse_samples = 1;
-    let pixel_samples = 500;
+    let diffuse_samples = 4;
+    let pixel_samples = 1000;
     let width = 1920 / 2;
     let height = 1080 / 2;
 
@@ -39,7 +39,7 @@ fn main() {
                 material: Material{
                     emissive: Vec3::all(0.0),
                     color: Vec3::new(0.9, 0.4, 0.4),
-                    roughness: 0.0,
+                    roughness: 1.0,
                 },
             },
 
@@ -57,7 +57,7 @@ fn main() {
         ]
     };
 
-    let output = render(&world, max_depth, diffuse_samples, pixel_samples, width, height);
+    let output = world.render(max_depth, diffuse_samples, pixel_samples, width, height);
 
     std::thread::scope(|thread_scope| {
         thread_scope.spawn(|| save_image(&output, width, height, "output/out.png").expect("Failed to write output to file"));
@@ -71,8 +71,8 @@ fn main() {
 
         let mut window = minifb::Window::new(
                 "Path Tracer",
-                1920,
-                1080,
+                // 1920, 1080,
+                1280, 720,
                 minifb::WindowOptions::default())
             .expect("Failed to open window");
 
@@ -82,63 +82,60 @@ fn main() {
     });
 }
 
-fn render(
-    world: &World,
-    max_depth: u32,
-    diffuse_samples: u32,
-    pixel_samples: u32,
-    width: usize,
-    height: usize
-) -> Vec<Vec3> {
-    let aspect = width as f32 / height as f32;
-    let first_ray = Vec3::new(-aspect * 0.5, -0.5, -1.0);
-
-    let rows = std::sync::atomic::AtomicUsize::new(0);
-    (0..height)
-        .into_par_iter()
-        .rev()
-        .flat_map_iter(|y_pixel| {
-            let row = rows.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let percent = 100.0 * row as f32 / height as f32;
-            println!("Tracing row {row}/{height} ({percent}%)");
-
-            (0..width)
-                .map(move |x_pixel| {
-                    (0..pixel_samples)
-                    .map(|sample_idx| {
-                        let idx = pixel_samples as usize * width * y_pixel
-                                + pixel_samples as usize * x_pixel
-                                + sample_idx as usize;
-
-                        let offset_x = random_f32(idx as u32) - 0.5;
-                        let offset_y = random_f32((idx as u32).wrapping_mul(123456789)) - 0.5;
-
-                        let ray = Ray{
-                            pos: Vec3::all(0.0),
-                            dir: first_ray + Vec3::new(
-                                (x_pixel as f32 + offset_x) / height as f32,
-                                (y_pixel as f32 + offset_y) / height as f32,
-                                0.0),
-                        };
-
-                        world.pathtrace(ray, diffuse_samples, max_depth)
-                    })
-                    .fold(Vec3::all(0.0), |l, r| l + r)
-                    / pixel_samples as f32
-                })
-        })
-        .collect()
-}
-
 struct World {
     spheres: Vec<Sphere>,
 }
 
 impl World {
-    fn raycast(&self, ray: Ray) -> Option<RayHit> {
-        self.spheres.iter()
-            .flat_map(|sphere| sphere.raycast(ray))
-            .min_by(|lhs, rhs| lhs.t.total_cmp(&rhs.t))
+
+    fn render(
+        &self,
+        max_depth: u32,
+        diffuse_samples: u32,
+        pixel_samples: u32,
+        width: usize,
+        height: usize
+    ) -> Vec<Vec3> {
+        let aspect = width as f32 / height as f32;
+        let first_ray = Vec3::new(-aspect * 0.5, -0.5, -1.0);
+
+        let rows = std::sync::atomic::AtomicUsize::new(0);
+        let ret = (0..height)
+            .into_par_iter()
+            .rev()
+            .flat_map_iter(|y_pixel| {
+                let row = rows.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let percent = 100.0 * row as f32 / height as f32;
+                println!("Tracing row {row}/{height} ({percent}%)");
+
+                (0..width)
+                    .map(move |x_pixel| {
+                        aces_tonemap((0..pixel_samples)
+                            .map(|sample_idx| {
+                                let idx = pixel_samples as usize * width * y_pixel
+                                        + pixel_samples as usize * x_pixel
+                                        + sample_idx as usize;
+
+                                let offset_x = random_f32(idx as u32) - 0.5;
+                                let offset_y = random_f32((idx as u32).wrapping_add(123456789).wrapping_mul(123456789)) - 0.5;
+
+                                let ray = Ray{
+                                    pos: Vec3::all(0.0),
+                                    dir: first_ray + Vec3::new(
+                                        (x_pixel as f32 + offset_x) / height as f32,
+                                        (y_pixel as f32 + offset_y) / height as f32,
+                                        0.0),
+                                };
+                                self.pathtrace(ray, diffuse_samples, max_depth)
+                            })
+                            .fold(Vec3::all(0.0), |l, r| l + r)
+                            / pixel_samples as f32)
+                    })
+            })
+            .collect();
+
+        println!("Tracing complete (100%)");
+        ret
     }
 
     fn pathtrace(&self, ray: Ray, diffuse_samples: u32, max_depth: u32) -> Vec3 {
@@ -164,7 +161,9 @@ impl World {
                     Vec3::all(0.0)
                 };
 
-                let seed = hit.pos.x.to_bits() ^ (hit.pos.y.to_bits().rotate_left(11)) ^ (hit.pos.z.to_bits().rotate_left(22));
+                let seed = (hit.pos.x.to_bits())
+                         ^ (hit.pos.y.to_bits().rotate_left(11))
+                         ^ (hit.pos.z.to_bits().rotate_left(22));
                 let diffuse = if hit.material.roughness > 0.0 {
                     hit.material.color * (0..diffuse_samples)
                         .map(|i| {
@@ -184,6 +183,13 @@ impl World {
             }
         }
     }
+
+    fn raycast(&self, ray: Ray) -> Option<RayHit> {
+        self.spheres.iter()
+            .flat_map(|sphere| sphere.raycast(ray))
+            .min_by(|lhs, rhs| lhs.t.total_cmp(&rhs.t))
+    }
+
 }
 
 struct Sphere {
@@ -264,21 +270,32 @@ struct Vec3 {
 }
 
 impl Vec3 {
-    fn new(x: f32, y: f32, z: f32) -> Vec3 { Vec3{x, y, z} }
-    fn all(value: f32) -> Vec3 { Vec3{x: value, y: value, z: value} }
+    fn new(x: f32, y: f32, z: f32) -> Vec3 {
+        Vec3{x, y, z}
+    }
 
-    fn length(self) -> f32 { Vec3::dot(self, self).sqrt() }
+    fn all(value: f32) -> Vec3 {
+        Vec3{x: value, y: value, z: value}
+    }
 
-    fn normalize(self) -> Vec3 { self / self.length() }
+    fn length(self) -> f32 {
+        Vec3::dot(self, self).sqrt()
+    }
 
-    fn dot(lhs: Vec3, rhs: Vec3) -> f32 { lhs.x * rhs.x + lhs.y * rhs.y + lhs.z * rhs.z }
+    fn normalize(self) -> Vec3 {
+        self / self.length()
+    }
 
-    // fn cross(lhs: Vec3, rhs: Vec3) -> Vec3 {
-    //     Vec3::new(
-    //         lhs.y * rhs.z - lhs.z * rhs.y,
-    //         lhs.z * rhs.x - lhs.x * rhs.z,
-    //         lhs.x * rhs.y - lhs.y * rhs.x)
-    // }
+    fn dot(lhs: Vec3, rhs: Vec3) -> f32 {
+        lhs.x * rhs.x + lhs.y * rhs.y + lhs.z * rhs.z
+    }
+
+    fn cross(lhs: Vec3, rhs: Vec3) -> Vec3 {
+        Vec3::new(
+            lhs.y * rhs.z - lhs.z * rhs.y,
+            lhs.z * rhs.x - lhs.x * rhs.z,
+            lhs.x * rhs.y - lhs.y * rhs.x)
+    }
 
     fn reflect(self, normal: Vec3) -> Vec3 {
         self - normal * Vec3::dot(self, normal) * 2.0
@@ -286,6 +303,10 @@ impl Vec3 {
 
     fn lerp(lhs: Vec3, rhs: Vec3, t: f32) -> Vec3 {
         lhs + (rhs - lhs) * t
+    }
+
+    fn clamp(self, min: f32, max: f32) -> Vec3 {
+        Vec3::new(self.x.clamp(min, max), self.y.clamp(min, max), self.z.clamp(min, max))
     }
 }
 
@@ -419,6 +440,201 @@ impl std::ops::Neg for Vec3 {
             z: -self.z,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Mat3 {
+    x: Vec3,
+    y: Vec3,
+    z: Vec3,
+}
+
+impl Mat3 {
+    fn new(x: Vec3, y: Vec3, z: Vec3) -> Mat3 {
+        Mat3{x, y, z}
+    }
+
+    fn scalar(s: f32) -> Mat3 {
+        Mat3::new(
+            Vec3::new(s, 0.0, 0.0),
+            Vec3::new(0.0, s, 0.0),
+            Vec3::new(0.0, 0.0, s),
+        )
+    }
+}
+
+impl std::ops::Add for Mat3 {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self::Output {
+        Self {
+            x: self.x + other.x,
+            y: self.y + other.y,
+            z: self.z + other.z,
+        }
+    }
+}
+
+impl std::ops::AddAssign for Mat3 {
+    fn add_assign(&mut self, other: Self) {
+        self.x += other.x;
+        self.y += other.y;
+        self.z += other.z;
+    }
+}
+
+impl std::ops::Sub for Mat3 {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self::Output {
+        Self {
+            x: self.x - other.x,
+            y: self.y - other.y,
+            z: self.z - other.z,
+        }
+    }
+}
+
+impl std::ops::SubAssign for Mat3 {
+    fn sub_assign(&mut self, other: Self) {
+        self.x -= other.x;
+        self.y -= other.y;
+        self.z -= other.z;
+    }
+}
+
+impl std::ops::Mul<Vec3> for Mat3 {
+    type Output = Vec3;
+
+    fn mul(self, other: Vec3) -> Self::Output {
+        Vec3::new(
+            Vec3::dot(self.x, other),
+            Vec3::dot(self.y, other),
+            Vec3::dot(self.z, other),
+        )
+    }
+}
+
+impl std::ops::Mul for Mat3 {
+    type Output = Self;
+
+    fn mul(self, other: Self) -> Self::Output {
+        let other_cols = Mat3::new(
+            Vec3::new(other.x.x, other.y.x, other.z.x),
+            Vec3::new(other.x.y, other.y.y, other.z.y),
+            Vec3::new(other.x.z, other.y.z, other.z.z),
+        );
+        Self {
+            x: Vec3::new(Vec3::dot(self.x, other_cols.x), Vec3::dot(self.x, other_cols.y), Vec3::dot(self.x, other_cols.z)),
+            y: Vec3::new(Vec3::dot(self.y, other_cols.x), Vec3::dot(self.y, other_cols.y), Vec3::dot(self.y, other_cols.z)),
+            z: Vec3::new(Vec3::dot(self.z, other_cols.x), Vec3::dot(self.z, other_cols.y), Vec3::dot(self.z, other_cols.z)),
+        }
+    }
+}
+
+impl std::ops::MulAssign for Mat3 {
+    fn mul_assign(&mut self, other: Self) {
+        *self = *self * other;
+    }
+}
+
+impl std::ops::Mul<f32> for Mat3 {
+    type Output = Self;
+
+    fn mul(self, other: f32) -> Self::Output {
+        Self {
+            x: self.x * other,
+            y: self.y * other,
+            z: self.z * other,
+        }
+    }
+}
+
+impl std::ops::MulAssign<f32> for Mat3 {
+    fn mul_assign(&mut self, other: f32) {
+        self.x *= other;
+        self.y *= other;
+        self.z *= other;
+    }
+}
+
+impl std::ops::Div for Mat3 {
+    type Output = Self;
+
+    fn div(self, other: Self) -> Self::Output {
+        Self {
+            x: self.x / other.x,
+            y: self.y / other.y,
+            z: self.z / other.z,
+        }
+    }
+}
+
+impl std::ops::DivAssign for Mat3 {
+    fn div_assign(&mut self, other: Self) {
+        self.x /= other.x;
+        self.y /= other.y;
+        self.z /= other.z;
+    }
+}
+
+impl std::ops::Div<f32> for Mat3 {
+    type Output = Self;
+
+    fn div(self, other: f32) -> Self::Output {
+        Self {
+            x: self.x / other,
+            y: self.y / other,
+            z: self.z / other,
+        }
+    }
+}
+
+impl std::ops::DivAssign<f32> for Mat3 {
+    fn div_assign(&mut self, other: f32) {
+        self.x /= other;
+        self.y /= other;
+        self.z /= other;
+    }
+}
+
+impl std::ops::Neg for Mat3 {
+    type Output = Self;
+
+    fn neg(self) -> Self::Output {
+        Self {
+            x: -self.x,
+            y: -self.y,
+            z: -self.z,
+        }
+    }
+}
+
+// https://github.com/TheRealMJP/BakingLab/blob/master/BakingLab/ACES.hlsl
+fn aces_tonemap(color: Vec3) -> Vec3 {
+    let mut c = color;
+
+    // sRGB => XYZ => D65_2_D60 => AP1 => RRT_SAT
+    let aces_input: Mat3 = Mat3::new(
+        Vec3::new(0.59719, 0.35458, 0.04823),
+        Vec3::new(0.07600, 0.90834, 0.01566),
+        Vec3::new(0.02840, 0.13383, 0.83777),
+    );
+    c = aces_input * c;
+
+    // Apply RRT and ODT
+    c = (c * (c + Vec3::all(0.0245786)) - Vec3::all(0.000090537))
+      / (c * (c * Vec3::all(0.983729) + Vec3::all(0.432951)) + Vec3::all(0.238081));
+
+    // ODT_SAT => XYZ => D60_2_D65 => sRGB
+    let aces_output: Mat3 = Mat3::new(
+        Vec3::new( 1.60475, -0.53108, -0.07367),
+        Vec3::new(-0.10208,  1.10813, -0.00605),
+        Vec3::new(-0.00327, -0.07276,  1.07602),
+    );
+    c = aces_output * c;
+
+    c.clamp(0.0, 1.0)
 }
 
 // pcg
