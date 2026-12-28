@@ -3,7 +3,7 @@ use rayon::prelude::*;
 fn main() {
     let width = 1920 / 8;
     let height = 1080 / 8;
-    let pixel_samples = 1024;
+    let pixel_samples = 512;
     let max_depth = 6;
 
     let world = World{
@@ -13,7 +13,7 @@ fn main() {
             Sphere{
                 pos: Vec3::new(100000.0, 100000.0, 100000.0),
                 radius: 50000.0,
-                material: Material::light_source(Vec3::all(10.0)),
+                material: Material::light_source(Vec3::all(5.0)),
             },
 
             // ground
@@ -27,7 +27,7 @@ fn main() {
             Sphere{
                 pos: Vec3::new(-1.0, 0.0, -4.0),
                 radius: 0.9,
-                material: Material::rough(Vec3::new(0.9, 0.4, 0.4)),
+                material: Material::rough(Vec3::new(0.8, 0.3, 0.3)),
             },
 
             // right
@@ -53,6 +53,7 @@ fn main() {
 
         let pixels: Vec<u32> = output
             .par_iter()
+            .map(|c| linear_to_srgb(*c))
             .map(|c| (((c.x * 255.999) as u8 as u32) << 16)
                    | (((c.y * 255.999) as u8 as u32) << 8)
                    |  ((c.z * 255.999) as u8 as u32))
@@ -95,30 +96,29 @@ impl World {
                 let percent = 100.0 * row as f32 / height as f32;
                 println!("Tracing row {row}/{height} ({percent}%)");
 
-                (0..width)
-                    .map(move |x_pixel| {
-                        aces_tonemap((0..pixel_samples)
-                            .map(|sample_idx| {
-                                let idx = pixel_samples as usize * width * y_pixel
-                                        + pixel_samples as usize * x_pixel
-                                        + sample_idx as usize;
+                (0..width).map(move |x_pixel|
+                    (0..pixel_samples).map(|sample| {
+                        let idx = pixel_samples as usize * width * y_pixel
+                            + pixel_samples as usize * x_pixel
+                            + sample as usize;
 
-                                let offset_x = random_f32(idx as u32) - 0.5;
-                                let offset_y = random_f32((idx as u32).wrapping_add(123456789).wrapping_mul(123456789)) - 0.5;
+                        let offset_x = random_f32(idx as u32);
+                        let offset_y = random_f32((idx as u32).wrapping_add(123456789).wrapping_mul(123456789));
 
-                                let ray = Ray{
-                                    pos: position,
-                                    dir: rotation * Vec3::new(
-                                        (x_pixel as f32 + offset_x) / height as f32 - aspect * 0.5,
-                                        (y_pixel as f32 + offset_y) / height as f32 - 0.5,
-                                        -1.0),
-                                };
-                                self.pathtrace(ray, max_depth)
-                            })
-                            .fold(Vec3::all(0.0), |l, r| l + r)
-                            / pixel_samples as f32)
+                        let ray = Ray{
+                            pos: position,
+                            dir: rotation * Vec3::new(
+                                (x_pixel as f32 + offset_x) / height as f32 - aspect * 0.5,
+                                (y_pixel as f32 + offset_y) / height as f32 - 0.5,
+                                -1.0),
+                        };
+                        self.pathtrace(ray, max_depth)
                     })
+                    .fold(Vec3::all(0.0), |l, r| l + r)
+                    / pixel_samples as f32)
             })
+            .map(aces_tonemap)
+            .map(|c| c * 1.8)
             .collect();
 
         println!("Tracing complete (100%)");
@@ -192,40 +192,51 @@ impl Sphere {
          * (diff.x^2 + 2*diff.x*(t * ray.dir.x) + (t * ray.dir.x)^2) + ... = r^2
          * (ray.dir.x^2*t^2 + 2*ray.dir.x*diff.x*t + diff.x^2) + ... = r^2
          * (ray.dir.x^2 + ...)*t^2 + 2*(ray.dir.x * diff.x + ...)*t + (diff.x^2 + ...) - r^2 = 0
-         * dot(ray.dir, ray.dir)*t^2 + 2*dot(ray.dir, diff.x)*t + dot(diff, diff) - r^2 = 0
+         * dot(ray.dir, ray.dir)*t^2 + 2*dot(ray.dir, diff)*t + dot(diff, diff) - r^2 = 0
          * a = dot(ray.dir, ray.dir)
-         * b = 2*dot(ray.dir, diff.x)
+         * b = 2*dot(ray.dir, diff)
          * c = dot(diff, diff) - r^2
          * t = (-b +- sqrt(b^2 - 4*a*c)) / (2*a)
+         * b = -2*h
+         * h = -b / 2
+         * h = -2*dot(ray.dir, diff) / 2
+         * h = -dot(ray.dir, diff)
+         * t = (--2*h +- sqrt((-2 * h)^2 - 4*a*c)) / (2*a)
+         * t = (2*h +- sqrt(4*h^2 - 4*a*c)) / (2*a)
+         * t = (2*h +- 2*sqrt(h^2 - a*c)) / (2*a)
+         * t = (h +- sqrt(h^2 - a*c)) / (a)
          */
 
         let diff = ray.pos - self.pos;
         let a = Vec3::dot(ray.dir, ray.dir);
-        let b = 2.0 * Vec3::dot(ray.dir, diff);
+        let h = -Vec3::dot(ray.dir, diff);
         let c = Vec3::dot(diff, diff) - self.radius * self.radius;
 
-        let disc = b * b - 4.0 * a * c;
-        match disc < 0.0 {
-            true => None,
-            false => {
-                let t = match (-b - disc.sqrt()) / (2.0 * a) {
-                    t if t > 0.001 => t,
-                    _ => match (-b + disc.sqrt()) / (2.0 * a) {
-                        t if t > 0.001 => t,
-                        _ => { return None; },
+        match h * h - a * c {
+            disc if disc >= 0.0 => match (h - disc.sqrt()) / a {
+                t if t > 0.001 => {
+                    let pos = ray.pos + ray.dir * t;
+                    Some(RayHit{
+                        t,
+                        pos,
+                        normal: (pos - self.pos) / self.radius,
+                        material: self.material.clone()
+                    })
+                },
+                _ => match (h + disc.sqrt()) / a {
+                    t if t > 0.001 => {
+                        let pos = ray.pos + ray.dir * t;
+                        Some(RayHit{
+                            t,
+                            pos,
+                            normal: -(pos - self.pos) / self.radius,
+                            material: self.material.clone()
+                        })
                     },
-                };
-
-                let pos = ray.pos + ray.dir * t;
-                let normal = (pos - self.pos) / self.radius;
-
-                Some(RayHit{
-                    t,
-                    pos,
-                    normal,
-                    material: self.material.clone()
-                })
+                    _ => None,
+                },
             },
+            _ => None,
         }
     }
 }
@@ -278,29 +289,36 @@ impl Material {
 
 // https://github.com/TheRealMJP/BakingLab/blob/master/BakingLab/ACES.hlsl
 fn aces_tonemap(color: Vec3) -> Vec3 {
-    let mut c = color;
-
     // sRGB => XYZ => D65_2_D60 => AP1 => RRT_SAT
     let aces_input: Mat3 = Mat3::new(
-        Vec3::new(0.59719, 0.35458, 0.04823),
-        Vec3::new(0.07600, 0.90834, 0.01566),
-        Vec3::new(0.02840, 0.13383, 0.83777),
+        Vec3::new(0.59719, 0.07600, 0.02840),
+        Vec3::new(0.35458, 0.90834, 0.13383),
+        Vec3::new(0.04823, 0.01566, 0.83777),
     );
-    c = aces_input * c;
+    let color = aces_input * color;
 
     // Apply RRT and ODT
-    c = (c * (c + Vec3::all(0.0245786)) - Vec3::all(0.000090537))
-      / (c * (c * Vec3::all(0.983729) + Vec3::all(0.432951)) + Vec3::all(0.238081));
+    let color = (color * (color + Vec3::all(0.0245786)) - Vec3::all(0.000090537))
+              / (color * (color * Vec3::all(0.983729) + Vec3::all(0.432951)) + Vec3::all(0.238081));
 
     // ODT_SAT => XYZ => D60_2_D65 => sRGB
     let aces_output: Mat3 = Mat3::new(
-        Vec3::new( 1.60475, -0.53108, -0.07367),
-        Vec3::new(-0.10208,  1.10813, -0.00605),
-        Vec3::new(-0.00327, -0.07276,  1.07602),
+        Vec3::new( 1.60475, -0.10208, -0.00327),
+        Vec3::new(-0.53108,  1.10813, -0.07276),
+        Vec3::new(-0.07367, -0.00605,  1.07602),
     );
-    c = aces_output * c;
+    let color = aces_output * color;
 
-    c.clamp(0.0, 1.0)
+    color.clamp(0.0, 1.0)
+}
+
+// https://github.com/TheRealMJP/BakingLab/blob/master/BakingLab/ToneMapping.hlsl
+fn linear_to_srgb(color: Vec3) -> Vec3 {
+    let map = |x: f32| { 1.055 * x.clamp(0.0, 1.0).powf(1.0 / 2.4) - 0.055 };
+    Vec3::new(
+        if color.x < 0.0031308 { color.x * 12.92 } else { map(color.x) },
+        if color.y < 0.0031308 { color.y * 12.92 } else { map(color.y) },
+        if color.z < 0.0031308 { color.z * 12.92 } else { map(color.z) })
 }
 
 // pcg
@@ -311,7 +329,7 @@ fn random_u32(input: u32) -> u32 {
 }
 
 fn random_f32(input: u32) -> f32 {
-    random_u32(input) as f32 / u32::MAX as f32
+    (random_u32(input) >> 8) as f32 / (1 << 24) as f32
 }
 
 fn random_vec(input: u32) -> Vec3 {
@@ -358,6 +376,10 @@ impl Vec3 {
 
     fn reflect(self, normal: Vec3) -> Vec3 {
         self - normal * Vec3::dot(self, normal) * 2.0
+    }
+
+    fn pow(self, exp: f32) -> Vec3 {
+        Vec3::new(self.x.powf(exp), self.y.powf(exp), self.z.powf(exp))
     }
 
     fn lerp(lhs: Vec3, rhs: Vec3, t: f32) -> Vec3 {
@@ -501,6 +523,7 @@ impl std::ops::Neg for Vec3 {
     }
 }
 
+// Column-major: x, y, z are the columns (basis vectors).
 #[derive(Clone, Copy, Debug)]
 struct Mat3 {
     x: Vec3,
@@ -566,11 +589,7 @@ impl std::ops::Mul<Vec3> for Mat3 {
     type Output = Vec3;
 
     fn mul(self, other: Vec3) -> Self::Output {
-        Vec3::new(
-            Vec3::dot(self.x, other),
-            Vec3::dot(self.y, other),
-            Vec3::dot(self.z, other),
-        )
+        self.x * other.x + self.y * other.y + self.z * other.z
     }
 }
 
@@ -578,15 +597,10 @@ impl std::ops::Mul for Mat3 {
     type Output = Self;
 
     fn mul(self, other: Self) -> Self::Output {
-        let other_cols = Mat3::new(
-            Vec3::new(other.x.x, other.y.x, other.z.x),
-            Vec3::new(other.x.y, other.y.y, other.z.y),
-            Vec3::new(other.x.z, other.y.z, other.z.z),
-        );
         Self {
-            x: Vec3::new(Vec3::dot(self.x, other_cols.x), Vec3::dot(self.x, other_cols.y), Vec3::dot(self.x, other_cols.z)),
-            y: Vec3::new(Vec3::dot(self.y, other_cols.x), Vec3::dot(self.y, other_cols.y), Vec3::dot(self.y, other_cols.z)),
-            z: Vec3::new(Vec3::dot(self.z, other_cols.x), Vec3::dot(self.z, other_cols.y), Vec3::dot(self.z, other_cols.z)),
+            x: self * other.x,
+            y: self * other.y,
+            z: self * other.z,
         }
     }
 }
@@ -648,6 +662,7 @@ fn save_image(colors: &[Vec3], width: usize, height: usize, path: &str) -> Resul
 
     let pixels: Vec<u8> = colors
         .par_iter()
+        .map(|c| linear_to_srgb(*c))
         .flat_map(|c| [
             ((c.x * 255.999) as u8),
             ((c.y * 255.999) as u8),
