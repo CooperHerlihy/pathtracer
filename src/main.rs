@@ -1,9 +1,9 @@
 use rayon::prelude::*;
 
 fn main() {
-    let width = 1920 / 2;
-    let height = 1080 / 2;
-    let pixel_samples = 1000;
+    let width = 1920 / 8;
+    let height = 1080 / 8;
+    let pixel_samples = 1024;
     let max_depth = 6;
 
     let world = World{
@@ -40,7 +40,13 @@ fn main() {
         ]
     };
 
-    let output = world.render(width, height, pixel_samples, max_depth);
+    let output = world.render(
+        Vec3::new(0.0, 0.0, 0.0),
+        Mat3::identity(1.0),
+        width,
+        height,
+        pixel_samples,
+        max_depth);
 
     std::thread::scope(|thread_scope| {
         thread_scope.spawn(|| save_image(&output, width, height, "output/out.png").expect("Failed to write output to file"));
@@ -54,8 +60,8 @@ fn main() {
 
         let mut window = minifb::Window::new(
                 "Path Tracer",
-                // 1920, 1080,
-                1280, 720,
+                1920, 1080,
+                // 1280, 720,
                 minifb::WindowOptions{
                     borderless: true,
                     title: false,
@@ -77,9 +83,8 @@ struct World {
 
 impl World {
 
-    fn render(&self, width: usize, height: usize, pixel_samples: u32, max_depth: u32) -> Vec<Vec3> {
+    fn render(&self, position: Vec3, rotation: Mat3, width: usize, height: usize, pixel_samples: u32, max_depth: u32) -> Vec<Vec3> {
         let aspect = width as f32 / height as f32;
-        let first_ray = Vec3::new(-aspect * 0.5, -0.5, -1.0);
 
         let rows = std::sync::atomic::AtomicUsize::new(0);
         let ret = (0..height)
@@ -102,11 +107,11 @@ impl World {
                                 let offset_y = random_f32((idx as u32).wrapping_add(123456789).wrapping_mul(123456789)) - 0.5;
 
                                 let ray = Ray{
-                                    pos: Vec3::all(0.0),
-                                    dir: first_ray + Vec3::new(
-                                        (x_pixel as f32 + offset_x) / height as f32,
-                                        (y_pixel as f32 + offset_y) / height as f32,
-                                        0.0),
+                                    pos: position,
+                                    dir: rotation * Vec3::new(
+                                        (x_pixel as f32 + offset_x) / height as f32 - aspect * 0.5,
+                                        (y_pixel as f32 + offset_y) / height as f32 - 0.5,
+                                        -1.0),
                                 };
                                 self.pathtrace(ray, max_depth)
                             })
@@ -232,6 +237,12 @@ struct RayHit {
     material: Material,
 }
 
+#[derive(Clone, Copy)]
+struct Ray {
+    pos: Vec3,
+    dir: Vec3,
+}
+
 #[derive(Clone)]
 struct Material {
     emissive: Vec3,
@@ -265,10 +276,49 @@ impl Material {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Ray {
-    pos: Vec3,
-    dir: Vec3,
+// https://github.com/TheRealMJP/BakingLab/blob/master/BakingLab/ACES.hlsl
+fn aces_tonemap(color: Vec3) -> Vec3 {
+    let mut c = color;
+
+    // sRGB => XYZ => D65_2_D60 => AP1 => RRT_SAT
+    let aces_input: Mat3 = Mat3::new(
+        Vec3::new(0.59719, 0.35458, 0.04823),
+        Vec3::new(0.07600, 0.90834, 0.01566),
+        Vec3::new(0.02840, 0.13383, 0.83777),
+    );
+    c = aces_input * c;
+
+    // Apply RRT and ODT
+    c = (c * (c + Vec3::all(0.0245786)) - Vec3::all(0.000090537))
+      / (c * (c * Vec3::all(0.983729) + Vec3::all(0.432951)) + Vec3::all(0.238081));
+
+    // ODT_SAT => XYZ => D60_2_D65 => sRGB
+    let aces_output: Mat3 = Mat3::new(
+        Vec3::new( 1.60475, -0.53108, -0.07367),
+        Vec3::new(-0.10208,  1.10813, -0.00605),
+        Vec3::new(-0.00327, -0.07276,  1.07602),
+    );
+    c = aces_output * c;
+
+    c.clamp(0.0, 1.0)
+}
+
+// pcg
+fn random_u32(input: u32) -> u32 {
+    let state = input.wrapping_mul(747796405).wrapping_add(2891336453);
+    let word = ((state >> ((state >> 28).wrapping_add(4))) ^ state).wrapping_mul(277803737);
+    (word >> 22) ^ word
+}
+
+fn random_f32(input: u32) -> f32 {
+    random_u32(input) as f32 / u32::MAX as f32
+}
+
+fn random_vec(input: u32) -> Vec3 {
+    let t = 2.0 * std::f32::consts::PI * random_f32(input);
+    let z = 2.0 * random_f32(input.wrapping_add(744165167)) - 1.0;
+    let r = (1.0 - z * z).sqrt();
+    Vec3::new(r * t.cos(), r * t.sin(), z)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -462,6 +512,14 @@ impl Mat3 {
     fn new(x: Vec3, y: Vec3, z: Vec3) -> Mat3 {
         Mat3{x, y, z}
     }
+
+    fn identity(s: f32) -> Mat3 {
+        Mat3{
+            x: Vec3::new(s, 0.0, 0.0),
+            y: Vec3::new(0.0, s, 0.0),
+            z: Vec3::new(0.0, 0.0, s),
+        }
+    }
 }
 
 impl std::ops::Add for Mat3 {
@@ -583,51 +641,6 @@ impl std::ops::Neg for Mat3 {
             z: -self.z,
         }
     }
-}
-
-// https://github.com/TheRealMJP/BakingLab/blob/master/BakingLab/ACES.hlsl
-fn aces_tonemap(color: Vec3) -> Vec3 {
-    let mut c = color;
-
-    // sRGB => XYZ => D65_2_D60 => AP1 => RRT_SAT
-    let aces_input: Mat3 = Mat3::new(
-        Vec3::new(0.59719, 0.35458, 0.04823),
-        Vec3::new(0.07600, 0.90834, 0.01566),
-        Vec3::new(0.02840, 0.13383, 0.83777),
-    );
-    c = aces_input * c;
-
-    // Apply RRT and ODT
-    c = (c * (c + Vec3::all(0.0245786)) - Vec3::all(0.000090537))
-      / (c * (c * Vec3::all(0.983729) + Vec3::all(0.432951)) + Vec3::all(0.238081));
-
-    // ODT_SAT => XYZ => D60_2_D65 => sRGB
-    let aces_output: Mat3 = Mat3::new(
-        Vec3::new( 1.60475, -0.53108, -0.07367),
-        Vec3::new(-0.10208,  1.10813, -0.00605),
-        Vec3::new(-0.00327, -0.07276,  1.07602),
-    );
-    c = aces_output * c;
-
-    c.clamp(0.0, 1.0)
-}
-
-// pcg
-fn random_u32(input: u32) -> u32 {
-    let state = input.wrapping_mul(747796405).wrapping_add(2891336453);
-    let word = ((state >> ((state >> 28).wrapping_add(4))) ^ state).wrapping_mul(277803737);
-    (word >> 22) ^ word
-}
-
-fn random_f32(input: u32) -> f32 {
-    random_u32(input) as f32 / u32::MAX as f32
-}
-
-fn random_vec(input: u32) -> Vec3 {
-    let t = 2.0 * std::f32::consts::PI * random_f32(input);
-    let z = 2.0 * random_f32(input.wrapping_add(744165167)) - 1.0;
-    let r = (1.0 - z * z).sqrt();
-    Vec3::new(r * t.cos(), r * t.sin(), z)
 }
 
 fn save_image(colors: &[Vec3], width: usize, height: usize, path: &str) -> Result<(), Box<dyn std::error::Error>> {
