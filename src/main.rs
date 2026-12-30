@@ -1,11 +1,6 @@
 use rayon::prelude::*;
 
 fn main() {
-    let width = 1920 / 8;
-    let height = 1080 / 8;
-    let pixel_samples = 512;
-    let max_depth = 6;
-
     let world = World{
         spheres: vec![
 
@@ -13,43 +8,57 @@ fn main() {
             Sphere{
                 pos: Vec3::new(100000.0, 100000.0, 100000.0),
                 radius: 50000.0,
-                material: Material::light_source(Vec3::all(5.0)),
+                material: Material::Light{
+                    color: Vec3::all(4.0)
+                },
             },
 
             // ground
             Sphere{
                 pos: Vec3::new(0.0, -100.0, -4.0),
                 radius: 99.0,
-                material: Material::rough(Vec3::all(0.7)),
+                material: Material::Lambert{
+                    color: Vec3::all(0.5)
+                },
             },
 
             // left
             Sphere{
                 pos: Vec3::new(-1.0, 0.0, -4.0),
                 radius: 0.9,
-                material: Material::rough(Vec3::new(0.8, 0.3, 0.3)),
+                material: Material::Lambert{
+                    color: Vec3::new(0.8, 0.3, 0.3)
+                },
             },
 
             // right
             Sphere{
                 pos: Vec3::new(1.0, 0.0, -4.0),
                 radius: 0.9,
-                material: Material::mirror(Vec3::all(1.0)),
+                material: Material::Mirror{
+                    color: Vec3::all(1.0)
+                },
             },
 
         ]
     };
 
-    let output = world.render(
-        Vec3::new(0.0, 0.0, 0.0),
-        Mat3::identity(1.0),
+    let width = 1920 / 2;
+    let height = 1080 / 2;
+
+    let output = world.render(&RenderSettings{
         width,
         height,
-        pixel_samples,
-        max_depth);
+        pixel_samples: 512,
+        max_depth: 6,
+        ..RenderSettings::default()
+    });
 
     std::thread::scope(|thread_scope| {
-        thread_scope.spawn(|| save_image(&output, width, height, "output/out.png").expect("Failed to write output to file"));
+        thread_scope.spawn(|| {
+            save_image(&output, width, height, "output/out.png")
+                .expect("Failed to write output to file")
+        });
 
         let pixels: Vec<u32> = output
             .par_iter()
@@ -78,100 +87,92 @@ fn main() {
     });
 }
 
+struct RenderSettings {
+    width: usize,
+    height: usize,
+    pixel_samples: u32,
+    max_depth: u32,
+    exposure: f32,
+    position: Vec3,
+    rotation: Mat3,
+}
+
+impl RenderSettings {
+    fn default() -> RenderSettings {
+        RenderSettings{
+            width: 3840,
+            height: 2160,
+            pixel_samples: 1024,
+            max_depth: 16,
+            exposure: 1.8,
+            position: Vec3::all(0.0),
+            rotation: Mat3::identity(1.0),
+        }
+    }
+}
+
 struct World {
     spheres: Vec<Sphere>,
 }
 
 impl World {
-
-    fn render(&self, position: Vec3, rotation: Mat3, width: usize, height: usize, pixel_samples: u32, max_depth: u32) -> Vec<Vec3> {
-        let aspect = width as f32 / height as f32;
-
+    fn render(&self, settings: &RenderSettings) -> Vec<Vec3> {
+        let begin = std::time::Instant::now();
         let rows = std::sync::atomic::AtomicUsize::new(0);
-        let ret = (0..height)
+        let aspect = settings.width as f32 / settings.height as f32;
+        let ret = (0..settings.height)
             .into_par_iter()
             .rev()
             .flat_map_iter(|y_pixel| {
                 let row = rows.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let percent = 100.0 * row as f32 / height as f32;
-                println!("Tracing row {row}/{height} ({percent}%)");
+                let percent = 100.0 * row as f32 / settings.height as f32;
+                println!("Tracing row {}/{} ({}%)", row, settings.height, percent);
 
-                (0..width).map(move |x_pixel|
-                    (0..pixel_samples).map(|sample| {
-                        let idx = pixel_samples as usize * width * y_pixel
-                            + pixel_samples as usize * x_pixel
+                (0..settings.width).map(move |x_pixel|
+                    (0..settings.pixel_samples).map(|sample| {
+                        let idx = settings.pixel_samples as usize * settings.width * y_pixel
+                            + settings.pixel_samples as usize * x_pixel
                             + sample as usize;
 
                         let offset_x = random_f32(idx as u32);
-                        let offset_y = random_f32((idx as u32).wrapping_add(123456789).wrapping_mul(123456789));
+                        let offset_y = random_f32((idx as u32)
+                            .wrapping_add(123456789)
+                            .wrapping_mul(123456789));
 
                         let ray = Ray{
-                            pos: position,
-                            dir: rotation * Vec3::new(
-                                (x_pixel as f32 + offset_x) / height as f32 - aspect * 0.5,
-                                (y_pixel as f32 + offset_y) / height as f32 - 0.5,
+                            pos: settings.position,
+                            dir: settings.rotation * Vec3::new(
+                                (x_pixel as f32 + offset_x) / settings.height as f32 - aspect * 0.5,
+                                (y_pixel as f32 + offset_y) / settings.height as f32 - 0.5,
                                 -1.0),
                         };
-                        self.pathtrace(ray, max_depth)
+                        self.pathtrace(ray, settings.max_depth)
                     })
                     .fold(Vec3::all(0.0), |l, r| l + r)
-                    / pixel_samples as f32)
+                    / settings.pixel_samples as f32)
             })
+            .map(|c| c * settings.exposure)
             .map(aces_tonemap)
-            .map(|c| c * 1.8)
             .collect();
 
-        println!("Tracing complete (100%)");
+        println!("Tracing complete (100%) in {} seconds", begin.elapsed().as_secs_f32());
         ret
     }
 
     fn pathtrace(&self, ray: Ray, max_depth: u32) -> Vec3 {
         if max_depth == 0 {
-            return Vec3::all(0.0);
-        }
-
-        match self.raycast(ray) {
-            None => Vec3::all(0.0),
-            Some(hit) => {
-                let next_max_depth = max_depth - 1;
-
-                let emission = hit.material.emissive;
-
-                let seed = (hit.pos.x.to_bits())
-                         ^ (hit.pos.y.to_bits().rotate_left(11))
-                         ^ (hit.pos.z.to_bits().rotate_left(22));
-
-                let diffuse = match hit.material.roughness > 0.0 {
-                    false => Vec3::all(0.0),
-                    true => hit.material.color * self.pathtrace(
-                        Ray{
-                            pos: hit.pos,
-                            dir: hit.normal + random_vec(seed),
-                        },
-                        next_max_depth)
-                };
-
-                let reflection = match hit.material.roughness < 1.0 {
-                    false => Vec3::all(0.0),
-                    true => hit.material.color * self.pathtrace(
-                        Ray{
-                            pos: hit.pos,
-                            dir: ray.dir.reflect(hit.normal)
-                        },
-                        next_max_depth)
-                };
-
-                emission + Vec3::lerp(reflection, diffuse, hit.material.roughness)
-            }
+            Vec3::all(0.0)
+        } else {
+            self.spheres.iter()
+                .flat_map(|sphere| sphere.raycast(ray).map(|hit| (hit, sphere.material)))
+                .min_by(|lhs, rhs| lhs.0.t.total_cmp(&rhs.0.t))
+                .map_or(Vec3::all(0.0), |(hit, material)|
+                    match material.scatter(ray, hit.pos, hit.normal) {
+                        (color, None) => color,
+                        (color, Some(ray)) => color * self.pathtrace(ray, max_depth - 1),
+                    })
         }
     }
-
-    fn raycast(&self, ray: Ray) -> Option<RayHit> {
-        self.spheres.iter()
-            .flat_map(|sphere| sphere.raycast(ray))
-            .min_by(|lhs, rhs| lhs.t.total_cmp(&rhs.t))
-    }
-
 }
 
 struct Sphere {
@@ -220,7 +221,6 @@ impl Sphere {
                         t,
                         pos,
                         normal: (pos - self.pos) / self.radius,
-                        material: self.material.clone()
                     })
                 },
                 _ => match (h + disc.sqrt()) / a {
@@ -230,7 +230,6 @@ impl Sphere {
                             t,
                             pos,
                             normal: -(pos - self.pos) / self.radius,
-                            material: self.material.clone()
                         })
                     },
                     _ => None,
@@ -241,48 +240,52 @@ impl Sphere {
     }
 }
 
-struct RayHit {
-    t: f32,
-    pos: Vec3,
-    normal: Vec3,
-    material: Material,
-}
-
 #[derive(Clone, Copy)]
 struct Ray {
     pos: Vec3,
     dir: Vec3,
 }
 
-#[derive(Clone)]
-struct Material {
-    emissive: Vec3,
-    color: Vec3,
-    roughness: f32,
+struct RayHit {
+    t: f32,
+    pos: Vec3,
+    normal: Vec3,
+}
+
+#[derive(Clone, Copy)]
+enum Material {
+    Light {
+        color: Vec3,
+    },
+    Mirror {
+        color: Vec3,
+    },
+    Lambert {
+        color: Vec3,
+    },
 }
 
 impl Material {
-    fn mirror(tint: Vec3) -> Material {
-        Material{
-            emissive: Vec3::all(0.0),
-            color: tint,
-            roughness: 0.0,
-        }
-    }
+    fn scatter(&self, ray: Ray, pos: Vec3, normal: Vec3) -> (Vec3, Option<Ray>) {
+        let seed = (pos.x.to_bits())
+                 ^ (pos.y.to_bits().rotate_left(11))
+                 ^ (pos.z.to_bits().rotate_left(22));
 
-    fn rough(color: Vec3) -> Material {
-        Material{
-            emissive: Vec3::all(0.0),
-            color,
-            roughness: 1.0,
-        }
-    }
+        match self {
+            Material::Light{ color } => (*color, None),
 
-    fn light_source(color:Vec3) -> Material {
-        Material{
-            emissive: color,
-            color: Vec3::all(0.0),
-            roughness: 1.0,
+            Material::Mirror{ color } => (*color, Some(Ray{
+                pos,
+                dir: ray.dir.reflect(normal)
+            })),
+
+            Material::Lambert{ color } => (*color, Some(Ray{
+                pos,
+                dir: match normal + random_vec(seed) {
+                    Vec3{ x: 0.0, y: 0.0, z: 0.0 } => normal,
+                    other => other,
+                },
+            })),
         }
     }
 }
@@ -339,7 +342,7 @@ fn random_vec(input: u32) -> Vec3 {
     Vec3::new(r * t.cos(), r * t.sin(), z)
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(PartialEq, Clone, Copy, Debug)]
 struct Vec3 {
     x: f32,
     y: f32,
@@ -378,16 +381,12 @@ impl Vec3 {
         self - normal * Vec3::dot(self, normal) * 2.0
     }
 
-    fn pow(self, exp: f32) -> Vec3 {
-        Vec3::new(self.x.powf(exp), self.y.powf(exp), self.z.powf(exp))
+    fn clamp(self, min: f32, max: f32) -> Vec3 {
+        Vec3::new(self.x.clamp(min, max), self.y.clamp(min, max), self.z.clamp(min, max))
     }
 
     fn lerp(lhs: Vec3, rhs: Vec3, t: f32) -> Vec3 {
         lhs + (rhs - lhs) * t
-    }
-
-    fn clamp(self, min: f32, max: f32) -> Vec3 {
-        Vec3::new(self.x.clamp(min, max), self.y.clamp(min, max), self.z.clamp(min, max))
     }
 }
 
